@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pi-hole dashboard recovery on Proxmox | Ali Abdelghani</title>
+<meta name="description" content="How Ali Abdelghani traced a DNS service to its host, restored dashboard access and recovered Pi-hole’s Query Log in a home lab.">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#07111f;color:#becfe0;font:17px/1.62 Inter,Arial,sans-serif;--c:#40e1df;--line:#274059;--p:#0c1c30;--w:#f5faff}
+main,header,footer{width:min(1080px,90%);margin:auto}header,footer,.row{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}header,footer{padding:23px 0;border-bottom:1px solid var(--line)}header b,h1,h2,h3,strong,b{color:var(--w)}header b{font-size:20px}a,summary,button{color:var(--c);text-underline-offset:4px;cursor:pointer}button{background:none;border:1px solid var(--line);padding:9px 14px;border-radius:6px;font:inherit}button:hover,summary:hover{color:var(--w)}a:hover{text-decoration-thickness:2px}
+.hero{padding:65px 0 44px;background:radial-gradient(ellipse at 85% 35%,#0b374350,transparent 55%)}small,.num,figcaption,th{font:bold 12px/1.5 monospace;letter-spacing:1.3px;text-transform:uppercase;color:var(--c)}h1,h2,h3{line-height:1.12;letter-spacing:-.04em;margin:14px 0}h1{font-size:clamp(42px,6vw,76px)}h1 em{color:var(--c);font-style:normal}h2{font-size:clamp(27px,4vw,40px)}h3{font-size:22px}p{max-width:78ch;margin:12px 0}.lead{font-size:clamp(18px,2vw,22px);max-width:70ch}nav{display:flex;gap:22px;flex-wrap:wrap;font-size:15px;margin-top:24px}section{padding:40px 0;border-top:1px solid var(--line)}
+figure,.box,details,aside{margin:24px 0 0;padding:24px;border:1px solid var(--line);background:var(--p);border-radius:12px}figure{margin:0 0 40px}.map{display:grid;grid-template-columns:1fr .75fr 1.55fr;align-items:center;gap:15px;margin:23px 0}.node{padding:17px;border:1px solid var(--line);border-radius:8px;background:#071525}.node b{font-size:20px;display:block}.node span,.note,footer{font-size:14px;color:#a9bdd1}.path{text-align:center;color:var(--c);font:14px/1.8 monospace}.wire{display:block;border-bottom:2px solid var(--c);position:relative}.wire:after{content:"";position:absolute;right:0;top:-4px;width:8px;height:8px;border:solid var(--c);border-width:2px 2px 0 0;transform:rotate(45deg)}.host{border-color:#259eaa}.svc{display:flex;justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:10px;padding-top:10px;gap:8px}.svc code{color:var(--c)}figure p{max-width:none;margin-bottom:0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.box h3{margin-top:0}code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}pre{padding:16px;background:#050e19;color:#bef5ed;white-space:pre-wrap;border-radius:6px;line-height:1.65;margin-bottom:0}summary{font-weight:bold}table{border-collapse:collapse;width:100%;margin:24px 0}td,th{padding:12px 8px;text-align:left;border-bottom:1px solid var(--line)}td:first-child{font-weight:bold;color:var(--w)}aside{border-left:4px solid var(--c)}aside p{margin:0}footer{border-top:1px solid var(--line);border-bottom:none}footer a{margin-right:10px}
+@media screen and (max-width:720px){.grid,.map{grid-template-columns:1fr}.path{display:flex;justify-content:center;gap:10px}.wire{width:24px;transform:rotate(90deg);align-self:center}.hero,section{padding:28px 0}figure,details,.box,aside{padding:16px}.grid{gap:0}td,th{padding:10px 4px;font-size:14px}nav{gap:13px}header{font-size:14px}.node{padding:12px}}
+
+.hero{padding:48px 0 32px}h1{font-size:clamp(36px,5vw,65px)}h2{font-size:clamp(25px,3vw,35px)}.lead{max-width:76ch}
+p{max-width:86ch}.caption,.num,small,figcaption{letter-spacing:1.1px}
+.route{display:grid;grid-template-columns:1fr 1fr 1.5fr;gap:28px;margin:18px 0;align-items:stretch}
+.stage{background:#081627;border:1px solid var(--line);border-radius:9px;padding:16px;position:relative;min-width:0}
+.stage+.stage:before{content:"→";position:absolute;left:-25px;top:43%;font:22px monospace;color:var(--c)}
+.stage b{font-size:19px;display:block;margin-bottom:7px}.stage span{font-size:15px;display:block}
+.stage:last-child{border-color:#2e949c}.stage code{color:var(--c)}
+.ports{display:grid;grid-template-columns:1fr auto;gap:5px 10px;font-size:15px}
+.branch{padding:10px 16px;border-left:3px solid #edb66c;background:#f0ae500b;font-size:15px}
+.branch b{color:#f4c993}.stripe{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin:10px 0 35px}
+.stripe div{border-top:2px solid var(--line);padding-top:12px;font-size:15px}
+.stripe b{display:block;margin:5px 0;font-size:18px}.stripe small:before{content:"● ";color:#58e2ba}
+figcaption{margin-bottom:12px}.label{font-size:14px;color:var(--c);font-weight:bold}
+.trace{display:flex;gap:6px;flex-wrap:wrap;margin-top:15px}.trace button{font-size:14px}
+button[aria-pressed=true]{background:var(--c);color:#081627}
+#explainer{margin:10px 0;color:#cfebee;font-size:15px}
+pre{font-size:14px}section{padding:34px 0}h3{margin-top:26px}
+.evd{display:grid;grid-template-columns:1fr 1fr;gap:15px;margin:20px 0}
+.evd pre{margin:0;border-top:2px solid var(--c)}.evd pre:first-child{border-color:#efbf73}
+pre strong{display:block;font: bold 12px/1.6 monospace;letter-spacing:1px;margin-bottom:6px}
+.onlyprint{display:none}.boxed{padding:15px 0;border-top:1px solid var(--line)}
+#review ol{padding-left:1.3em;max-width:86ch}li{margin:.45em 0}li::marker{color:var(--c);font-weight:bold}
+@media screen and (max-width:820px){.route,.stripe,.evd{grid-template-columns:1fr}.stripe{gap:13px}.stage+.stage:before{content:"↓";top:-27px;left:48%}table{table-layout:fixed}td,th{overflow-wrap:anywhere}.hero{padding-top:25px}h1{font-size:clamp(28px,8.5vw,42px)}pre{font-size:13px}}
+@page{size:letter;margin:14mm 15mm}
+@media print{
+body{--w:#092042;--c:#006572;--line:#b8ced6;--p:#f4f9fb;background:white;color:#243953;font:10pt/1.29 Arial;print-color-adjust:exact}
+header,main,footer{width:100%}header,footer{padding:6px 0}header b{font-size:14pt}
+.hero{background:none;padding:20px 0 9px}nav,button,.trace,details,#explainer{display:none}
+h1{font-size:32pt;line-height:1.04;margin:12px 0}h2{font-size:21pt;margin:9px 0}h3{font-size:13pt;margin:11px 0 4px}
+p{margin:6px 0;max-width:none}.lead{font-size:12pt;max-width:none}
+.stripe{gap:14px;margin:6px 0 18px}.stripe div{font-size:9.5pt;padding-top:5px}.stripe b{font-size:11pt}
+figure,aside{margin:8px 0;padding:10px}.route{grid-template-columns:1fr 1fr 1.4fr;gap:20px;margin:10px 0}
+.stage{background:white;padding:10px}.stage b{font-size:11pt}.stage+.stage:before{left:-18px;font-size:16px}
+.stage span,.ports,.branch,.note,footer{font-size:9pt;color:#243953}.branch b{color:#834a08}
+section{padding:11px 0}.onlyprint{display:flex;justify-content:space-between;margin:0 0 16px;border-bottom:1px solid var(--line);padding-bottom:8px}
+#locate,#log{break-before:page;border:0;padding-top:0}
+table{margin:10px 0}td,th{padding:4px 4px;font-size:10pt}
+small,.num,figcaption,pre strong{font-size:8.5pt}pre{font-size:9pt;margin:6px 0;padding:8px;background:#eef5f7;color:#14384e;border-left:2px solid var(--c)}
+.evd{margin:6px 0}.evd pre{border-left:0}#review ol{margin:4px 0}li{margin:4px 0}footer{margin-top:8px}
+}
+</style>
+<header><b>Ali Abdelghani</b><div class="row"><a href="projects.html">All projects</a><a href="Ali-Abdelghani-Pi-hole-Case-Study.pdf">Case study PDF</a><button onclick="window.print()">Print</button></div></header>
+<main>
+<div class="hero"><small>IT support / Home lab / Dec 2026</small>
+<h1>Pi-hole dashboard<br>recovery on <em>Proxmox</em></h1>
+<p class="lead">My laptop couldn’t open Pi-hole. The container named <code>pihole</code> was running, yet nothing inside it was listening on port 53. Checking which process owned that port led me to the live installation on the Proxmox host.</p>
+<nav><a href="#locate">01 &nbsp; Isolate the service</a><a href="#access">02 &nbsp; Restore access</a><a href="#log">03 &nbsp; Recover the log</a><a href="#review">04 &nbsp; Review</a></nav></div>
+<div class="stripe"><div><small>Access restored</small><b>HTTPS dashboard</b>I opened the dashboard from Kali with the host firewall still enabled.</div>
+<div><small>Reporting restored</small><b>Three component versions</b>I recovered the version numbers and verified the update.</div>
+<div><small>Visibility restored</small><b>Query Log</b>I reopened the log and saw DNS requests where the page had shown an error.</div></div>
+<figure><figcaption>Service map &nbsp; / &nbsp; One host address, separate listeners</figcaption>
+<div class="route">
+<div class="stage"><b>Home network</b><span>ASUS router · DHCP</span><span>Wi-Fi clients · DNS</span><span>Kali laptop · Admin browser</span></div>
+<div class="stage"><b>VirtualBox on Kali</b><span>Wi-Fi adapter <code>wlan0</code></span><span>Bridged adapter 1</span><span>Proxmox VM <code>nic0</code> → <code>vmbr0</code></span></div>
+<div class="stage"><b>Proxmox host firewall</b><div class="ports">Pi-hole DNS<code>53 UDP/TCP</code>Pi-hole HTTPS<code>443 TCP</code>Proxmox UI<code>8006 TCP</code></div></div>
+</div>
+<div class="branch"><b>Separate branch from vmbr0</b> &nbsp; → &nbsp; veth100i0 &nbsp; → &nbsp; LXC 100 · Debian · No DNS listener observed</div>
+<div class="trace" role="group" aria-label="Explore service paths"><button aria-pressed="true">Dashboard</button><button aria-pressed="false">DNS</button><button aria-pressed="false">Guest traffic</button></div>
+<p id="explainer" aria-live="polite">Kali reached the host’s Pi-hole dashboard over TCP 443. The Proxmox console used TCP 8006 on that same address.</p>
+</figure>
+<section><small>Incident scope</small><h2>Two problems shared one lab</h2>
+<p>I first saw package downloads fail while setting up AdGuard Home in a new guest. I removed that guest and rolled back its temporary NAT rule, forwarding change and private bridge. A second guest, LXC 100, also had connectivity problems.</p>
+<p>My priority was to regain access to the existing Pi-hole dashboard and see which requests it was processing. I kept the guest investigation separate once I located the service. The evidence didn’t establish a household-wide DNS outage.</p>
+<pre><strong>HOST EVIDENCE  ·  SELECTED LISTENERS FROM ss -lntup</strong>pihole-FTL     UDP 53    TCP 53, 80, 443
+pveproxy       TCP 8006</pre>
+<p class="note"><strong>Evidence key</strong> &nbsp; I condensed terminal output for readability and replaced private addresses with role names. The dashboard results come from my browser checks.</p></section>
+<section id="locate"><div class="onlyprint"><b>Ali Abdelghani</b><small>Pi-hole on Proxmox &nbsp; / &nbsp; 02</small></div>
+<small>01 &nbsp; / &nbsp; Diagnosis</small><h2>Testing the container assumption</h2>
+<p>After I corrected LXC 100’s stale subnet configuration using DHCP, I compared the guest and the host. Both used the same gateway. Only the host completed a TCP connection to the external test endpoint.</p>
+<div class="evd"><pre><strong>LXC 100 · GUEST</strong>TCP 443 test     Exit code 124
+Gateway ping     4 sent, 0 received
+ss on port 53    No rows</pre><pre><strong>PROXMOX · HOST</strong>TCP 443 test     Exit code 0
+Gateway ARP      Reply observed
+ss on port 53    pihole-FTL</pre></div>
+<p>In <code>tcpdump</code>, I saw each guest request on the virtual Ethernet interface and again on <code>nic0</code>. The capture showed where traffic left Proxmox. It couldn’t tell me why the guest received no replies.</p>
+<pre><strong>CAPTURE EXCERPT · ADDRESSES REPLACED</strong>16:55:51.052350  veth100i0 P    guest → router   ICMP echo request, seq 1
+16:55:51.052371  nic0      Out  guest → router   ICMP echo request, seq 1
+16:55:59.376953  nic0      Out  host  → router   ARP request
+16:55:59.387142  nic0      In   router → host    ARP reply</pre>
+<p>I compared <code>ss -lntup</code> on both systems. The host showed <code>pihole-FTL</code> on ports 53, 80 and 443 alongside <code>pveproxy</code> on 8006. That explained how I had used the same address for both dashboards.</p>
+<details><summary>Inspect the host and container evidence</summary><p class="note">Selected lab output. I shortened socket listings and omitted device identifiers.</p>
+<pre>Guest 100
+$ pct exec 100 -- systemctl status pihole-FTL --no-pager
+Unit pihole-FTL.service could not be found.
+
+$ pct exec 100 -- ss -lntup 'sport = :53'
+Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+
+Proxmox host  ·  ss -lntup  ·  selected IPv4 listeners
+UDP     0.0.0.0:53      pihole-FTL
+TCP     0.0.0.0:53      pihole-FTL
+TCP     0.0.0.0:80      pihole-FTL
+TCP     0.0.0.0:443     pihole-FTL
+TCP     *:8006          pveproxy</pre>
+<p>The packet capture narrowed the guest connectivity problem to the upstream path. It did not establish where the replies were lost. Locating the live process let me work on Pi-hole independently.</p></details></section>
+<section id="access"><small>02 &nbsp; / &nbsp; Access control</small><h2>Testing from both sides of the firewall</h2>
+<p>When the laptop’s HTTP request timed out, I checked the login page locally.</p>
+<pre>$ curl -I --max-time 5 http://127.0.0.1/admin/
+HTTP/1.1 302 Found
+Location: /admin/login</pre>
+<p>The redirect confirmed a local response. I found a final drop rule and no explicit rule permitting HTTPS in the host chain, so I added these Proxmox rules.</p>
+<table><thead><tr><th>Purpose</th><th>Allowed source</th><th>Destination</th></tr></thead><tbody><tr><td>Dashboard</td><td>My laptop’s IPv4 address (/32)</td><td>TCP 443</td></tr><tr><td>DNS queries</td><td>Home subnet (/24)</td><td>UDP 53</td></tr><tr><td>DNS over TCP</td><td>Home subnet (/24)</td><td>TCP 53</td></tr></tbody></table><p><strong>Retest.</strong> HTTPS opened on my laptop. Because I changed from HTTP to HTTPS, this test confirmed access on 443 but left the original timeout on port 80 unexplained.</p>
+<details><summary>Inspect the firewall evidence</summary><pre>$ iptables -nvL PVEFW-HOST-IN --line-numbers
+Selected rules · condensed
+ 6   RETURN   TCP   management sources   dpt:8006
+11   PVEFW-Drop
+12   DROP     all   12,341 packets</pre><p>The drop counter included other traffic. I couldn’t attribute any specific drop to my laptop. I restricted the new HTTPS rule to one client address and allowed the home subnet to use both DNS transports.</p></details>
+</section>
+<section id="log"><div class="onlyprint"><b>Ali Abdelghani</b><small>Pi-hole on Proxmox &nbsp; / &nbsp; 03</small></div>
+<small>03 &nbsp; / &nbsp; Application recovery</small><h2>The dashboard opened. The log was empty.</h2>
+<p>Pi-hole returned <code>Requested cursor is invalid</code> when I opened the Query Log. I reproduced the error in a private browser window. A second symptom surfaced when I checked the installed versions.</p>
+<pre><strong>VERSION CHECK · BEFORE REPAIR</strong>$ pihole -v
+Core   Version is N/A (Latest: N/A)
+Web    Version is N/A (Latest: N/A)
+FTL    Version is N/A (Latest: N/A)</pre>
+<h3>Why Git worked for root</h3>
+<p>The version file appeared empty. The update checker reported <code>dubious ownership</code>. Git could read both repositories as root, but the checker handed the task to the <code>pihole</code> account. Neither repository appeared in Git’s system trust list.</p>
+<p>I exported a Teleporter configuration backup. After confirming root ownership and mode 755 on both repositories and their Git directories, I added only <code>/etc/.pihole</code> and <code>/var/www/html/admin</code> to Git’s system-wide <code>safe.directory</code> list. I kept the file ownership unchanged.</p>
+<details><summary>Review the error, repository paths and update sequence</summary>
+<pre>Query Log API
+"key": "bad_request"
+"message": "Requested cursor is invalid"
+"hint": "Result not representable"
+
+Update checker
+fatal: detected dubious ownership in repository at '/etc/.pihole'
+fatal: detected dubious ownership in repository at '/var/www/html/admin'
+
+Paths verified as root-owned, mode 755
+/etc/.pihole
+/etc/.pihole/.git
+/var/www/html/admin
+/var/www/html/admin/.git</pre>
+<p>After the two path-specific <code>safe.directory</code> entries were in place, I ran <code>pihole updatechecker</code> and <code>pihole -v</code>. Version reporting returned. I then ran <code>pihole -up</code> and checked the versions again.</p></details>
+<h3>What changed after each action</h3>
+<p>I ran <code>pihole updatechecker</code> again. All three versions appeared. I used those readings as my baseline, ran <code>pihole -up</code> and verified the result with <code>pihole -v</code>.</p>
+<table><thead><tr><th>Component</th><th>Before update</th><th>After update</th></tr></thead><tbody><tr><td>Core</td><td>v6.6</td><td>v6.7</td></tr><tr><td>Web</td><td>v6.6.1</td><td>v6.6.2</td></tr><tr><td>FTL</td><td>v6.9</td><td>v6.9.1</td></tr></tbody></table>
+<aside><p><strong>Browser verification.</strong> After the update, I reopened the Query Log and saw DNS requests. Git trust fixed version reporting. I updated all three components together, so the cursor error’s cause remains uncertain.</p></aside>
+</section>
+<section id="review"><small>04 &nbsp; / &nbsp; After-action review</small><h2>What I’d change on the next call</h2>
+<ol><li><strong>Locate the service first.</strong> Record the machine, process and listening port before changing guest networking. A container name is only a clue.</li>
+<li><strong>Compare identical requests.</strong> Test the same protocol and port locally and remotely, then repeat the remote test after each rule change.</li>
+<li><strong>Verify filtering separately.</strong> I’d verify UDP and TCP lookups and match a blocked query to a second client in the log. Network-wide blocking remains unverified.</li></ol>
+</section>
+</main><footer><span>Ali Abdelghani &nbsp; / &nbsp; Personal infrastructure lab</span><div><a href="https://docs.pi-hole.net/core/pihole-command/">Pi-hole CLI</a><a href="https://git-scm.com/docs/git-config#Documentation/git-config.txt-safedirectory">Git trust settings</a><a href="https://pi-hole.net/blog/2026/12/20/pi-hole-ftl-v6-9-1-core-v6-7-web-v6-6-2-and-docker-2026-12-0-released/">Release notes</a></div></footer>
+<script>
+const notes=[document.getElementById('explainer').textContent,'The router distributed DNS settings through DHCP. I allowed port 53 from the home subnet and saw queries in Pi-hole. I did not verify each client’s resolver.','LXC 100 sent packets through vmbr0 to nic0. Its failed gateway tests helped isolate the guest issue, but Pi-hole ran directly on the host.'];
+const buttons=document.querySelectorAll('.trace button');
+buttons.forEach((b,i)=>b.addEventListener('click',()=>{buttons.forEach(v=>v.setAttribute('aria-pressed',String(v===b)));document.getElementById('explainer').textContent=notes[i]}));
+</script></html>
