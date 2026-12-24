@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pi-hole dashboard recovery on Proxmox | Ali Abdelghani</title>
-<meta name="description" content="How Ali Abdelghani traced a DNS service to its host, restored dashboard access and recovered Pi-hole’s Query Log in a home lab.">
+<meta name="description" content="How Ali Abdelghani identified the active Pi-hole service, restored dashboard access and verified the Query Log in a home lab.">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#07111f;color:#becfe0;font:17px/1.62 Inter,Arial,sans-serif;--c:#40e1df;--line:#274059;--p:#0c1c30;--w:#f5faff}
 main,header,footer{width:min(1080px,90%);margin:auto}header,footer,.row{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}header,footer{padding:23px 0;border-bottom:1px solid var(--line)}header b,h1,h2,h3,strong,b{color:var(--w)}header b{font-size:20px}a,summary,button{color:var(--c);text-underline-offset:4px;cursor:pointer}button{background:none;border:1px solid var(--line);padding:9px 14px;border-radius:6px;font:inherit}button:hover,summary:hover{color:var(--w)}a:hover{text-decoration-thickness:2px}
@@ -36,7 +36,7 @@ pre strong{display:block;font: bold 12px/1.6 monospace;letter-spacing:1px;margin
 @media print{
 body{--w:#092042;--c:#006572;--line:#b8ced6;--p:#f4f9fb;background:white;color:#243953;font:10pt/1.29 Arial;print-color-adjust:exact}
 header,main,footer{width:100%}header,footer{padding:6px 0}header b{font-size:14pt}
-.hero{background:none;padding:20px 0 9px}nav,button,.trace,details,#explainer{display:none}
+.hero{background:none;padding:20px 0 9px}nav,button,.trace,details,#explainer,.pdf{display:none}
 h1{font-size:32pt;line-height:1.04;margin:12px 0}h2{font-size:21pt;margin:9px 0}h3{font-size:13pt;margin:11px 0 4px}
 p{margin:6px 0;max-width:none}.lead{font-size:12pt;max-width:none}
 .stripe{gap:14px;margin:6px 0 18px}.stripe div{font-size:9.5pt;padding-top:5px}.stripe b{font-size:11pt}
@@ -49,46 +49,48 @@ table{margin:10px 0}td,th{padding:4px 4px;font-size:10pt}
 small,.num,figcaption,pre strong{font-size:8.5pt}pre{font-size:9pt;margin:6px 0;padding:8px;background:#eef5f7;color:#14384e;border-left:2px solid var(--c)}
 .evd{margin:6px 0}.evd pre{border-left:0}#review ol{margin:4px 0}li{margin:4px 0}footer{margin-top:8px}
 }
+.ports{align-items:baseline}summary:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--c);outline-offset:4px}
+@media screen and (max-width:480px){header .row{gap:12px;font-size:14px}header button{padding:6px 9px}.ports{font-size:14px;gap:6px}.stage{padding:12px}.stripe{margin-bottom:22px}.trace button{padding:6px 9px}.evd pre{font-size:12px}}
 </style>
-<header><b>Ali Abdelghani</b><div class="row"><a href="projects.html">All projects</a><a href="Ali-Abdelghani-Pi-hole-Case-Study.pdf">Case study PDF</a><button onclick="window.print()">Print</button></div></header>
+<header><b>Ali Abdelghani</b><div class="row"><a href="projects.html">All projects</a><a class="pdf" href="Ali-Abdelghani-Pi-hole-Case-Study.pdf">Case study PDF</a><button onclick="window.print()">Print</button></div></header>
 <main>
 <div class="hero"><small>IT support / Home lab / Dec 2026</small>
 <h1>Pi-hole dashboard<br>recovery on <em>Proxmox</em></h1>
-<p class="lead">My laptop couldn’t open Pi-hole. The container named <code>pihole</code> was running, yet nothing inside it was listening on port 53. Checking which process owned that port led me to the live installation on the Proxmox host.</p>
+<p class="lead">My laptop couldn’t reach the Pi-hole dashboard. A running container named <code>pihole</code> looked like the place to start, but no process there was listening on port 53. I compared listening sockets and found Pi-hole running directly on the Proxmox host.</p>
 <nav><a href="#locate">01 &nbsp; Isolate the service</a><a href="#access">02 &nbsp; Restore access</a><a href="#log">03 &nbsp; Recover the log</a><a href="#review">04 &nbsp; Review</a></nav></div>
 <div class="stripe"><div><small>Access restored</small><b>HTTPS dashboard</b>I opened the dashboard from Kali with the host firewall still enabled.</div>
-<div><small>Reporting restored</small><b>Three component versions</b>I recovered the version numbers and verified the update.</div>
-<div><small>Visibility restored</small><b>Query Log</b>I reopened the log and saw DNS requests where the page had shown an error.</div></div>
-<figure><figcaption>Service map &nbsp; / &nbsp; One host address, separate listeners</figcaption>
+<div><small>Reporting restored</small><b>Version checks</b>I fixed a Git trust issue and verified the versions of Core, Web and FTL.</div>
+<div><small>Visibility restored</small><b>Query Log</b>After the update, the log displayed DNS requests again.</div></div>
+<figure><figcaption>Service map &nbsp; / &nbsp; How the laptop reached the dashboard</figcaption>
 <div class="route">
-<div class="stage"><b>Home network</b><span>ASUS router · DHCP</span><span>Wi-Fi clients · DNS</span><span>Kali laptop · Admin browser</span></div>
-<div class="stage"><b>VirtualBox on Kali</b><span>Wi-Fi adapter <code>wlan0</code></span><span>Bridged adapter 1</span><span>Proxmox VM <code>nic0</code> → <code>vmbr0</code></span></div>
-<div class="stage"><b>Proxmox host firewall</b><div class="ports">Pi-hole DNS<code>53 UDP/TCP</code>Pi-hole HTTPS<code>443 TCP</code>Proxmox UI<code>8006 TCP</code></div></div>
+<div class="stage"><b>Kali laptop</b><span>Browser · HTTPS</span><span>DNS client · dig</span><span>DHCP · ASUS router</span></div>
+<div class="stage"><b>VirtualBox</b><span>Adapter 1 bridged to <code>wlan0</code></span><span>VM interface <code>nic0</code> → bridge <code>vmbr0</code></span></div>
+<div class="stage"><b>Proxmox VE host</b><div class="ports">Pi-hole DNS<code>53 UDP/TCP</code>Pi-hole HTTPS<code>443 TCP</code>Proxmox UI<code>8006 TCP</code></div></div>
 </div>
-<div class="branch"><b>Separate branch from vmbr0</b> &nbsp; → &nbsp; veth100i0 &nbsp; → &nbsp; LXC 100 · Debian · No DNS listener observed</div>
+<div class="branch"><b>Guest path from vmbr0</b> &nbsp; → &nbsp; veth100i0 &nbsp; → &nbsp; LXC 100 · Debian · No DNS listener observed</div>
 <div class="trace" role="group" aria-label="Explore service paths"><button aria-pressed="true">Dashboard</button><button aria-pressed="false">DNS</button><button aria-pressed="false">Guest traffic</button></div>
-<p id="explainer" aria-live="polite">Kali reached the host’s Pi-hole dashboard over TCP 443. The Proxmox console used TCP 8006 on that same address.</p>
+<p id="explainer" aria-live="polite">Kali reached the host’s Pi-hole dashboard over TCP 443. The Proxmox web interface used TCP 8006 on that same address.</p>
 </figure>
-<section><small>Incident scope</small><h2>Two problems shared one lab</h2>
-<p>I first saw package downloads fail while setting up AdGuard Home in a new guest. I removed that guest and rolled back its temporary NAT rule, forwarding change and private bridge. A second guest, LXC 100, also had connectivity problems.</p>
-<p>My priority was to regain access to the existing Pi-hole dashboard and see which requests it was processing. I kept the guest investigation separate once I located the service. The evidence didn’t establish a household-wide DNS outage.</p>
+<section><small>Incident scope</small><h2>Separating guest connectivity from dashboard access</h2>
+<p>An AdGuard Home installation failed when a guest couldn’t reach the Debian repositories. I removed the incomplete installation, reversed the temporary network changes and checked the existing container named <code>pihole</code>. It also had connectivity problems.</p>
+<p>The host’s socket list changed my approach. I could troubleshoot the dashboard on the host while leaving the guest’s connection issue open. I couldn’t determine how many other devices were affected.</p>
 <pre><strong>HOST EVIDENCE  ·  SELECTED LISTENERS FROM ss -lntup</strong>pihole-FTL     UDP 53    TCP 53, 80, 443
 pveproxy       TCP 8006</pre>
-<p class="note"><strong>Evidence key</strong> &nbsp; I condensed terminal output for readability and replaced private addresses with role names. The dashboard results come from my browser checks.</p></section>
+<p class="note"><strong>Evidence key</strong> &nbsp; I condensed terminal output for readability and replaced private addresses with role names. I verified the dashboard and Query Log in my browser.</p></section>
 <section id="locate"><div class="onlyprint"><b>Ali Abdelghani</b><small>Pi-hole on Proxmox &nbsp; / &nbsp; 02</small></div>
 <small>01 &nbsp; / &nbsp; Diagnosis</small><h2>Testing the container assumption</h2>
-<p>After I corrected LXC 100’s stale subnet configuration using DHCP, I compared the guest and the host. Both used the same gateway. Only the host completed a TCP connection to the external test endpoint.</p>
-<div class="evd"><pre><strong>LXC 100 · GUEST</strong>TCP 443 test     Exit code 124
+<p>LXC 100 had a static address on a different subnet. I switched it to DHCP and confirmed it used the host’s gateway. I then tested TCP port 443 on <code>1.1.1.1</code> from both systems with a five-second timeout, avoiding a DNS lookup.</p>
+<div class="evd"><pre><strong>LXC 100 · GUEST</strong>TCP 443 test     Timeout (124)
 Gateway ping     4 sent, 0 received
-ss on port 53    No rows</pre><pre><strong>PROXMOX · HOST</strong>TCP 443 test     Exit code 0
+ss on port 53    No rows</pre><pre><strong>PROXMOX · HOST</strong>TCP 443 test     Connected (0)
 Gateway ARP      Reply observed
 ss on port 53    pihole-FTL</pre></div>
-<p>In <code>tcpdump</code>, I saw each guest request on the virtual Ethernet interface and again on <code>nic0</code>. The capture showed where traffic left Proxmox. It couldn’t tell me why the guest received no replies.</p>
-<pre><strong>CAPTURE EXCERPT · ADDRESSES REPLACED</strong>16:55:51.052350  veth100i0 P    guest → router   ICMP echo request, seq 1
+<p>In a separate gateway test, <code>tcpdump</code> showed all four guest pings leaving the VM’s virtual adapter. No replies appeared. The router did answer the host’s ARP request.</p>
+<pre><strong>CAPTURE EXCERPT · FIRST GUEST PING AND HOST ARP EXCHANGE</strong>16:55:51.052350  veth100i0 P    guest → router   ICMP echo request, seq 1
 16:55:51.052371  nic0      Out  guest → router   ICMP echo request, seq 1
 16:55:59.376953  nic0      Out  host  → router   ARP request
 16:55:59.387142  nic0      In   router → host    ARP reply</pre>
-<p>I compared <code>ss -lntup</code> on both systems. The host showed <code>pihole-FTL</code> on ports 53, 80 and 443 alongside <code>pveproxy</code> on 8006. That explained how I had used the same address for both dashboards.</p>
+<p>The decisive check was <code>ss -lntup</code>. Two processes on the same host served the dashboards on different ports. Changing the guest’s IP address wouldn’t move either service.</p>
 <details><summary>Inspect the host and container evidence</summary><p class="note">Selected lab output. I shortened socket listings and omitted device identifiers.</p>
 <pre>Guest 100
 $ pct exec 100 -- systemctl status pihole-FTL --no-pager
@@ -97,35 +99,35 @@ Unit pihole-FTL.service could not be found.
 $ pct exec 100 -- ss -lntup 'sport = :53'
 Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
 
-Proxmox host  ·  ss -lntup  ·  selected IPv4 listeners
+Proxmox host  ·  ss -lntup  ·  selected listeners
 UDP     0.0.0.0:53      pihole-FTL
 TCP     0.0.0.0:53      pihole-FTL
 TCP     0.0.0.0:80      pihole-FTL
 TCP     0.0.0.0:443     pihole-FTL
 TCP     *:8006          pveproxy</pre>
-<p>The packet capture narrowed the guest connectivity problem to the upstream path. It did not establish where the replies were lost. Locating the live process let me work on Pi-hole independently.</p></details></section>
-<section id="access"><small>02 &nbsp; / &nbsp; Access control</small><h2>Testing from both sides of the firewall</h2>
-<p>When the laptop’s HTTP request timed out, I checked the login page locally.</p>
+<p>The capture showed packets at the VM boundary. It couldn’t confirm delivery over Wi-Fi or identify where replies were lost. The listening sockets established which system was serving Pi-hole.</p></details></section>
+<section id="access"><small>02 &nbsp; / &nbsp; Access control</small><h2>Comparing local and remote access</h2>
+<p>HTTP timed out from Kali. On the host, a request to the same path returned a redirect.</p>
 <pre>$ curl -I --max-time 5 http://127.0.0.1/admin/
 HTTP/1.1 302 Found
 Location: /admin/login</pre>
-<p>The redirect confirmed a local response. I found a final drop rule and no explicit rule permitting HTTPS in the host chain, so I added these Proxmox rules.</p>
-<table><thead><tr><th>Purpose</th><th>Allowed source</th><th>Destination</th></tr></thead><tbody><tr><td>Dashboard</td><td>My laptop’s IPv4 address (/32)</td><td>TCP 443</td></tr><tr><td>DNS queries</td><td>Home subnet (/24)</td><td>UDP 53</td></tr><tr><td>DNS over TCP</td><td>Home subnet (/24)</td><td>TCP 53</td></tr></tbody></table><p><strong>Retest.</strong> HTTPS opened on my laptop. Because I changed from HTTP to HTTPS, this test confirmed access on 443 but left the original timeout on port 80 unexplained.</p>
+<p>I saw a final drop rule in the host firewall chain. I allowed HTTPS from the laptop and opened the dashboard. A direct DNS query to Pi-hole then timed out, so I added both port 53 rules.</p>
+<table><thead><tr><th>Purpose</th><th>Allowed source</th><th>Protocol and port</th></tr></thead><tbody><tr><td>Dashboard</td><td>My laptop’s IPv4 address (/32)</td><td>TCP 443</td></tr><tr><td>DNS over UDP</td><td>Home subnet (/24)</td><td>UDP 53</td></tr><tr><td>DNS over TCP</td><td>Home subnet (/24)</td><td>TCP 53</td></tr></tbody></table><p><strong>Limit of the test.</strong> I confirmed access over HTTPS (443). The earlier timeout involved HTTP (80), so these tests couldn’t establish why that request failed.</p>
 <details><summary>Inspect the firewall evidence</summary><pre>$ iptables -nvL PVEFW-HOST-IN --line-numbers
 Selected rules · condensed
  6   RETURN   TCP   management sources   dpt:8006
 11   PVEFW-Drop
-12   DROP     all   12,341 packets</pre><p>The drop counter included other traffic. I couldn’t attribute any specific drop to my laptop. I restricted the new HTTPS rule to one client address and allowed the home subnet to use both DNS transports.</p></details>
+12   DROP     all   12,341 packets</pre><p>The drop counter included other traffic. It couldn’t identify which packets belonged to the laptop. I kept the firewall enabled. The /32 rule matched the laptop’s IPv4 address at the time, so a DHCP address change could affect access.</p></details>
 </section>
 <section id="log"><div class="onlyprint"><b>Ali Abdelghani</b><small>Pi-hole on Proxmox &nbsp; / &nbsp; 03</small></div>
-<small>03 &nbsp; / &nbsp; Application recovery</small><h2>The dashboard opened. The log was empty.</h2>
-<p>Pi-hole returned <code>Requested cursor is invalid</code> when I opened the Query Log. I reproduced the error in a private browser window. A second symptom surfaced when I checked the installed versions.</p>
+<small>03 &nbsp; / &nbsp; Application recovery</small><h2>The dashboard opened, but the Query Log failed</h2>
+<p>I reproduced <code>Requested cursor is invalid</code> in a private browser window. While checking for updates, I found that Pi-hole couldn’t report any of its installed versions.</p>
 <pre><strong>VERSION CHECK · BEFORE REPAIR</strong>$ pihole -v
 Core   Version is N/A (Latest: N/A)
 Web    Version is N/A (Latest: N/A)
 FTL    Version is N/A (Latest: N/A)</pre>
 <h3>Why Git worked for root</h3>
-<p>The version file appeared empty. The update checker reported <code>dubious ownership</code>. Git could read both repositories as root, but the checker handed the task to the <code>pihole</code> account. Neither repository appeared in Git’s system trust list.</p>
+<p>The file <code>/etc/pihole/versions</code> appeared empty. Git read both repositories as root. When the update checker switched to the <code>pihole</code> account, Git reported <code>dubious ownership</code>. The system Git configuration had no trusted repository paths.</p>
 <p>I exported a Teleporter configuration backup. After confirming root ownership and mode 755 on both repositories and their Git directories, I added only <code>/etc/.pihole</code> and <code>/var/www/html/admin</code> to Git’s system-wide <code>safe.directory</code> list. I kept the file ownership unchanged.</p>
 <details><summary>Review the error, repository paths and update sequence</summary>
 <pre>Query Log API
@@ -144,18 +146,18 @@ Paths verified as root-owned, mode 755
 /var/www/html/admin/.git</pre>
 <p>After the two path-specific <code>safe.directory</code> entries were in place, I ran <code>pihole updatechecker</code> and <code>pihole -v</code>. Version reporting returned. I then ran <code>pihole -up</code> and checked the versions again.</p></details>
 <h3>What changed after each action</h3>
-<p>I ran <code>pihole updatechecker</code> again. All three versions appeared. I used those readings as my baseline, ran <code>pihole -up</code> and verified the result with <code>pihole -v</code>.</p>
+<p>After <code>pihole updatechecker</code> refreshed the version data, I used <code>pihole -v</code> to record the baseline. I ran <code>pihole -up</code> and repeated the version check.</p>
 <table><thead><tr><th>Component</th><th>Before update</th><th>After update</th></tr></thead><tbody><tr><td>Core</td><td>v6.6</td><td>v6.7</td></tr><tr><td>Web</td><td>v6.6.1</td><td>v6.6.2</td></tr><tr><td>FTL</td><td>v6.9</td><td>v6.9.1</td></tr></tbody></table>
-<aside><p><strong>Browser verification.</strong> After the update, I reopened the Query Log and saw DNS requests. Git trust fixed version reporting. I updated all three components together, so the cursor error’s cause remains uncertain.</p></aside>
+<aside><p><strong>Browser verification.</strong> The Query Log displayed DNS requests after the update. I updated all three components together, so I couldn’t isolate the cause of the cursor error.</p></aside>
 </section>
-<section id="review"><small>04 &nbsp; / &nbsp; After-action review</small><h2>What I’d change on the next call</h2>
+<section id="review"><small>04 &nbsp; / &nbsp; After-action review</small><h2>What I’d do differently</h2>
 <ol><li><strong>Locate the service first.</strong> Record the machine, process and listening port before changing guest networking. A container name is only a clue.</li>
 <li><strong>Compare identical requests.</strong> Test the same protocol and port locally and remotely, then repeat the remote test after each rule change.</li>
-<li><strong>Verify filtering separately.</strong> I’d verify UDP and TCP lookups and match a blocked query to a second client in the log. Network-wide blocking remains unverified.</li></ol>
+<li><strong>Verify filtering separately.</strong> I’d test both DNS transports from two clients and confirm a blocked query from each in the log. I didn’t verify network-wide filtering.</li></ol>
 </section>
 </main><footer><span>Ali Abdelghani &nbsp; / &nbsp; Personal infrastructure lab</span><div><a href="https://docs.pi-hole.net/core/pihole-command/">Pi-hole CLI</a><a href="https://git-scm.com/docs/git-config#Documentation/git-config.txt-safedirectory">Git trust settings</a><a href="https://pi-hole.net/blog/2026/12/20/pi-hole-ftl-v6-9-1-core-v6-7-web-v6-6-2-and-docker-2026-12-0-released/">Release notes</a></div></footer>
 <script>
-const notes=[document.getElementById('explainer').textContent,'The router distributed DNS settings through DHCP. I allowed port 53 from the home subnet and saw queries in Pi-hole. I did not verify each client’s resolver.','LXC 100 sent packets through vmbr0 to nic0. Its failed gateway tests helped isolate the guest issue, but Pi-hole ran directly on the host.'];
+const notes=[document.getElementById('explainer').textContent,'I configured the router to advertise Pi-hole via DHCP and allowed DNS on UDP and TCP port 53. Seeing queries in the log did not establish which resolver every client used.','The guest’s outbound pings appeared on veth100i0 and nic0. The dashboard ran on Proxmox itself, so client requests for it did not pass through LXC 100.'];
 const buttons=document.querySelectorAll('.trace button');
 buttons.forEach((b,i)=>b.addEventListener('click',()=>{buttons.forEach(v=>v.setAttribute('aria-pressed',String(v===b)));document.getElementById('explainer').textContent=notes[i]}));
 </script></html>
